@@ -5,9 +5,6 @@
 
 set -uo pipefail
 
-VAULT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$VAULT" || exit 0
-
 log() { printf '[on-start] %s\n' "$*" >&2; }
 
 # Warnings go to STDOUT, not stderr. Empirically verified (2026-07-08): a
@@ -16,6 +13,13 @@ log() { printf '[on-start] %s\n' "$*" >&2; }
 # warning on stderr is structurally silent. Routine progress notes stay on
 # stderr (log); anything that must change the session's behavior uses warn.
 warn() { printf '[on-start] %s\n' "$*"; }
+
+# Never quit silently. A failed resolution leaves VAULT empty, and `cd ""`
+# succeeds in place, so both the resolution and the cd are guarded.
+VAULT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" && [[ -n "$VAULT" ]] && cd "$VAULT" || {
+  warn "session-start checks SKIPPED — cannot enter the vault (${VAULT:-${BASH_SOURCE[0]%/*}/..}); nothing was checked"
+  exit 0
+}
 
 # First error:/fatal: line of a git transcript, else its last line — the last
 # line of a multi-line git error is often a fragment ("and the repository
@@ -129,6 +133,21 @@ else
   # that has never deployed the reconciler this is a standing (accurate)
   # notice that the check isn't running — not an error.
   warn "MISSING: .openbrain/lib/reconcile-runtime.sh — runtime drift NOT checked this session"
+fi
+
+# MCP update check — offline (--check makes no network calls), one summary
+# line plus its plain-words companion, never blocks. Same explicit-rc pattern as above: 0 clean (silent),
+# 10 findings, 20 cannot-check, anything else is a checker failure.
+if [[ -f "$VAULT/.openbrain/lib/check-updates.sh" ]]; then
+  mcp_rc=0
+  mcp_out="$(bash "$VAULT/.openbrain/lib/check-updates.sh" --check 2>&1)" || mcp_rc=$?
+  if (( mcp_rc == 10 || mcp_rc == 20 )); then
+    printf '%s\n' "$mcp_out" | tail -2   # the summary line + its one plain-words line (nothing on CLEAN)
+  elif (( mcp_rc != 0 )); then
+    warn "MCP update check FAILED (exit $mcp_rc) — run manually: bash .openbrain/lib/check-updates.sh --check"
+  fi
+else
+  warn "MCP update checker missing: .openbrain/lib/check-updates.sh"
 fi
 
 exit 0
